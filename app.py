@@ -79,6 +79,7 @@ CLAN_HISTORY_FILE = os.path.join(CURRENT_DIR, "clan_history.json")
 USERS_FILE = os.path.join(CURRENT_DIR, "users.json")
 COUPONS_FILE = os.path.join(CURRENT_DIR, "coupons.json")
 NOTICES_FILE = os.path.join(CURRENT_DIR, "notices.json")
+SETTINGS_FILE = os.path.join(CURRENT_DIR, "site_settings.json")
 TEAMS_DIR = os.path.join(CURRENT_DIR, "teams")
 TEMPLATES_DIR = os.path.join(CURRENT_DIR, "templates")
 ASSETS_DIR = os.path.join(CURRENT_DIR, "assets")
@@ -90,6 +91,9 @@ os.makedirs(ASSETS_DIR, exist_ok=True)
 TOKEN_CACHE_TTL = 21600
 OWNER_PASSWORD = os.environ.get("OWNER_PASSWORD", "NAHID675")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "NAHID675")
+
+# Access (gate) password shown before Login / Sign Up. Can be changed live from the Admin panel.
+GATE_DEFAULT_PASSWORD = os.environ.get("GATE_PASSWORD", "PV-22")
 
 NEW_MATCH_DELAY = 6.0
 
@@ -1151,8 +1155,208 @@ async def api_account_restart(request):
         return aiohttp.web.json_response({"ok": False, "error": str(e)})
 
 
+# ==================== SITE ACCESS GATE & INDEXER LOCK ====================
+def _load_site_settings() -> dict:
+    d: dict = {}
+    if os.path.exists(SETTINGS_FILE):
+        try:
+            with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+                d = json.load(f)
+        except Exception:
+            d = {}
+    if not isinstance(d, dict):
+        d = {}
+    changed = False
+    if not d.get("salt"):
+        d["salt"] = secrets.token_hex(16)
+        changed = True
+    if not str(d.get("gate_password") or "").strip():
+        d["gate_password"] = GATE_DEFAULT_PASSWORD
+        changed = True
+    if changed:
+        _save_site_settings(d)
+    return d
+
+
+def _save_site_settings(d: dict) -> None:
+    tmp = SETTINGS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, indent=2)
+    os.replace(tmp, SETTINGS_FILE)
+
+
+def _gate_token() -> str:
+    st = _load_site_settings()
+    return hashlib.sha256(f"{st['gate_password']}|{st['salt']}|gate".encode()).hexdigest()
+
+
+def _idx_token() -> str:
+    st = _load_site_settings()
+    return hashlib.sha256(f"{OWNER_PASSWORD}|{ADMIN_PASSWORD}|{st['salt']}|idx".encode()).hexdigest()
+
+
+def _gate_ok(request) -> bool:
+    c = request.cookies.get("gate") or ""
+    return bool(c) and secrets.compare_digest(c.encode(), _gate_token().encode())
+
+
+def _idx_ok(request) -> bool:
+    s = _current_user(request)
+    if s and s.get("is_admin"):
+        return True
+    c = request.cookies.get("idx") or ""
+    return bool(c) and secrets.compare_digest(c.encode(), _idx_token().encode())
+
+
+_fail_log: Dict[str, list] = {}
+_MAX_FAILS = 8
+_FAIL_WINDOW = 600.0
+
+
+def _client_ip(request) -> str:
+    xff = request.headers.get("X-Forwarded-For", "")
+    if xff:
+        return xff.split(",")[-1].strip() or "?"
+    return str(request.remote or "?")
+
+
+def _rate_limited(request, bucket: str) -> bool:
+    key = f"{bucket}:{_client_ip(request)}"
+    now = time.time()
+    lst = [t for t in _fail_log.get(key, []) if now - t < _FAIL_WINDOW]
+    _fail_log[key] = lst
+    return len(lst) >= _MAX_FAILS
+
+
+def _note_fail(request, bucket: str) -> None:
+    _fail_log.setdefault(f"{bucket}:{_client_ip(request)}", []).append(time.time())
+
+
+def _pw_equal(a: str, b: str) -> bool:
+    return secrets.compare_digest(str(a).encode(), str(b).encode())
+
+
+async def _json_body(request) -> dict:
+    try:
+        b = await request.json()
+        return b if isinstance(b, dict) else {}
+    except Exception:
+        return {}
+
+
+async def api_gate_status(request):
+    return aiohttp.web.json_response({"ok": True, "unlocked": _gate_ok(request)})
+
+
+async def api_gate_verify(request):
+    if _locked_for(request):
+        return _locked_response()
+    if _rate_limited(request, "gate"):
+        return aiohttp.web.json_response({"ok": False, "error": "Too many wrong attempts. Try again in a few minutes."}, status=429)
+    body = await _json_body(request)
+    pw = str(body.get("password", ""))
+    if not _pw_equal(pw, _load_site_settings()["gate_password"]):
+        _note_fail(request, "gate")
+        return aiohttp.web.json_response({"ok": False, "error": "Wrong password"})
+    resp = aiohttp.web.json_response({"ok": True})
+    resp.set_cookie("gate", _gate_token(), max_age=86400 * 30, httponly=True, samesite="Lax")
+    return resp
+
+
+async def api_indexer_status(request):
+    return aiohttp.web.json_response({"ok": True, "unlocked": _idx_ok(request)})
+
+
+async def api_indexer_unlock(request):
+    if _locked_for(request):
+        return _locked_response()
+    if _rate_limited(request, "idx"):
+        return aiohttp.web.json_response({"ok": False, "error": "Too many wrong attempts. Try again in a few minutes."}, status=429)
+    body = await _json_body(request)
+    pw = str(body.get("password", ""))
+    if not (_pw_equal(pw, OWNER_PASSWORD) or _pw_equal(pw, ADMIN_PASSWORD)):
+        _note_fail(request, "idx")
+        return aiohttp.web.json_response({"ok": False, "error": "Wrong password"})
+    resp = aiohttp.web.json_response({"ok": True})
+    resp.set_cookie("idx", _idx_token(), max_age=86400 * 7, httponly=True, samesite="Lax")
+    return resp
+
+
+async def api_admin_gate(request):
+    s = _current_user(request)
+    if not s or not s.get("is_admin"):
+        return aiohttp.web.json_response({"ok": False, "error": "Unauthorized"})
+    st = _load_site_settings()
+    if request.method == "POST":
+        body = await _json_body(request)
+        new_pw = str(body.get("password", "")).strip()
+        if len(new_pw) < 4:
+            return aiohttp.web.json_response({"ok": False, "error": "Password must be at least 4 characters"})
+        st["gate_password"] = new_pw
+        _save_site_settings(st)
+        bot_state.log("[ADMIN] Site access password updated", "warning")
+    return aiohttp.web.json_response({"ok": True, "password": st["gate_password"]})
+
+
+# ==================== SITE LOCK / UPDATE SYSTEM ====================
+DEFAULT_LOCK_TITLE = "System Update"
+DEFAULT_LOCK_MESSAGE = "PANEL VAI GLORY BOT is temporarily unavailable. Please wait for the update announcement."
+
+
+def _lock_info() -> dict:
+    st = _load_site_settings()
+    return {
+        "locked": bool(st.get("locked", False)),
+        "title": str(st.get("lock_title") or DEFAULT_LOCK_TITLE),
+        "message": str(st.get("lock_message") or DEFAULT_LOCK_MESSAGE),
+    }
+
+
+def _is_locked() -> bool:
+    return bool(_load_site_settings().get("locked", False))
+
+
+def _locked_for(request) -> bool:
+    if not _is_locked():
+        return False
+    s = _current_user(request)
+    return not (s and s.get("is_admin"))
+
+
+def _locked_response():
+    info = _lock_info()
+    return aiohttp.web.json_response({"ok": False, "error": info["message"], "locked": True, "lock": info})
+
+
+async def api_site_status(request):
+    info = _lock_info()
+    return aiohttp.web.json_response({"ok": True, **info})
+
+
+async def api_admin_lock(request):
+    s = _current_user(request)
+    if not s or not s.get("is_admin"):
+        return aiohttp.web.json_response({"ok": False, "error": "Unauthorized"})
+    st = _load_site_settings()
+    if request.method == "POST":
+        body = await _json_body(request)
+        if "title" in body:
+            st["lock_title"] = str(body.get("title") or "").strip()[:120] or DEFAULT_LOCK_TITLE
+        if "message" in body:
+            st["lock_message"] = str(body.get("message") or "").strip()[:1500] or DEFAULT_LOCK_MESSAGE
+        if "locked" in body:
+            st["locked"] = bool(body.get("locked"))
+        _save_site_settings(st)
+        bot_state.log(f"[ADMIN] Site {'LOCKED' if st.get('locked') else 'UNLOCKED'}", "warning")
+    return aiohttp.web.json_response({"ok": True, **_lock_info()})
+
+
 # ==================== USER AUTH APIS ====================
 async def api_register(request):
+    if _is_locked():
+        return _locked_response()
+    if not _gate_ok(request):
+        return aiohttp.web.json_response({"ok": False, "error": "Locked. Enter the access password first.", "gate": True})
     body = await request.json()
     u = str(body.get("username", "")).strip().lower()
     p = str(body.get("password", "")).strip()
@@ -1175,6 +1379,8 @@ async def api_register(request):
 
 
 async def api_login(request):
+    if not _gate_ok(request):
+        return aiohttp.web.json_response({"ok": False, "error": "Locked. Enter the access password first.", "gate": True})
     body = await request.json()
     u = str(body.get("username", "")).strip().lower()
     p = str(body.get("password", "")).strip()
@@ -1182,6 +1388,8 @@ async def api_login(request):
     user_rec = users.get(u)
     if not user_rec or user_rec.get("password") != _hash_password(p):
         return aiohttp.web.json_response({"ok": False, "error": "Invalid credentials"})
+    if _is_locked() and not user_rec.get("is_admin"):
+        return _locked_response()
     tok = _make_session_token()
     is_adm = bool(user_rec.get("is_admin", False))
     _sessions[tok] = {"username": u, "is_admin": is_adm, "is_owner": False, "role": "admin" if is_adm else "user"}
@@ -1231,6 +1439,8 @@ async def api_redeem(request):
     s = _current_user(request)
     if not s:
         return aiohttp.web.json_response({"ok": False, "error": "Not logged in"})
+    if _is_locked() and not s.get("is_admin"):
+        return _locked_response()
     body = await request.json()
     code = str(body.get("code", "")).strip().upper()
     coupons = load_coupons()
@@ -1254,6 +1464,8 @@ async def api_start_guild(request):
     s = _current_user(request)
     if not s:
         return aiohttp.web.json_response({"ok": False, "error": "Not logged in"})
+    if _is_locked() and not s.get("is_admin"):
+        return _locked_response()
     body = await request.json()
     guild_id = str(body.get("clan_id") or body.get("guild_id", "")).strip()
     count = max(1, min(4, int(body.get("count", 4))))
@@ -2336,6 +2548,11 @@ def create_web_app() -> aiohttp.web.Application:
     app.router.add_post("/api/auth/login", api_login)
     app.router.add_post("/api/auth/logout", api_logout)
     app.router.add_get("/api/auth/me", api_me)
+    app.router.add_get("/api/gate/status", api_gate_status)
+    app.router.add_get("/api/site/status", api_site_status)
+    app.router.add_post("/api/gate/verify", api_gate_verify)
+    app.router.add_get("/api/indexer/status", api_indexer_status)
+    app.router.add_post("/api/indexer/unlock", api_indexer_unlock)
     app.router.add_post("/api/user/redeem", api_redeem)
     app.router.add_post("/api/user/start_guild", api_start_guild)
     app.router.add_post("/api/user/change_password", api_change_password)
@@ -2360,6 +2577,10 @@ def create_web_app() -> aiohttp.web.Application:
     app.router.add_post("/api/admin/settings", api_admin_settings)
     app.router.add_post("/api/admin/bulk", api_admin_bulk_action)
     app.router.add_get("/api/admin/logs", api_admin_logs)
+    app.router.add_get("/api/admin/gate", api_admin_gate)
+    app.router.add_post("/api/admin/gate", api_admin_gate)
+    app.router.add_get("/api/admin/lock", api_admin_lock)
+    app.router.add_post("/api/admin/lock", api_admin_lock)
 
     return app
 
