@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # ==============================================================================
-#  OB56 ABIR GLORY BOT — Guest Account Generator
+#  OB56 PANEL_VAI GLORY BOT — Guest Account Generator (Unlimited + Proxy Ready)
 #  Developer & Owner: Abir (Dev Abir)
 #
 #  [WARNING / সতর্কবার্তা]
@@ -44,6 +44,7 @@ except Exception:
 # ==================== CONFIG ====================
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 ACCOUNTS_FILE = os.path.join(CURRENT_DIR, "accounts.json")
+PROXIES_FILE = os.path.join(CURRENT_DIR, "proxies.txt")
 
 
 class Config:
@@ -64,6 +65,7 @@ class Config:
 
     URL_GUEST_REGISTER = "https://100067.connect.garena.com/api/v2/oauth/guest:register"
     URL_TOKEN_GRANT = "https://100067.connect.garena.com/api/v2/oauth/guest/token:grant"
+    URL_TOKEN_GRANT_V1 = "https://100067.connect.garena.com/oauth/guest/token/grant"
     URL_MAJOR_LOGIN = "https://loginbp.ppmainecoonghj.com/MajorLogin"
     URL_MAJOR_REGISTER = "https://loginbp.ppmainecoonghj.com/MajorRegister"
     URL_NEWBIE_CHOICE = "https://loginbp.ppmainecoonghj.com/ChooseNewbieChoice"
@@ -75,13 +77,86 @@ class Config:
         "US": "es", "SAC": "es", "LK": "en", "VN": "vi", "BR": "pt", "NA": "es"
     }
 
-    BRAND = "ABIR"
-    PASSWORD_PREFIX = "ABIR"
-    NICK_PREFIX = "ᴩᴀɴᴇʟ ᴠᴀɪ"
+    BRAND = "PANEL_VAI"
+    PASSWORD_PREFIX = "PANEL_VAI"
+    NICK_PREFIX = "PANEL_VAI"
 
 
-def _make_httpx_client() -> httpx.Client:
+_PROXY_IDX = 0
+_PROXY_LOCK = threading.Lock()
+
+
+def _ensure_proxies_template() -> None:
+    if os.path.exists(PROXIES_FILE):
+        return
     try:
+        with open(PROXIES_FILE, "w", encoding="utf-8") as f:
+            f.write(
+                "# OB56 PANEL_VAI GLORY BOT — Proxies List (by Dev Abir)\n"
+                "# Paste 1 proxy per line. Supported formats:\n"
+                "#   http://user:pass@ip:port\n"
+                "#   ip:port:user:pass\n"
+                "#   ip:port\n"
+                "#   socks5://user:pass@ip:port\n"
+            )
+    except Exception:
+        pass
+
+
+def _normalize_proxy(raw: str) -> Optional[str]:
+    p = str(raw or "").strip()
+    if not p or p.startswith("#"):
+        return None
+    if "://" in p:
+        return p
+    if "@" in p:
+        return f"http://{p}"
+    parts = p.split(":")
+    if len(parts) == 2:
+        return f"http://{parts[0]}:{parts[1]}"
+    if len(parts) == 4:
+        return f"http://{parts[2]}:{parts[3]}@{parts[0]}:{parts[1]}"
+    return f"http://{p}"
+
+
+def _load_proxy_list() -> List[str]:
+    _ensure_proxies_template()
+    out: List[str] = []
+    env_p = os.environ.get("PROXY_URL", "").strip()
+    if env_p:
+        np = _normalize_proxy(env_p)
+        if np:
+            out.append(np)
+    if os.path.exists(PROXIES_FILE):
+        try:
+            with open(PROXIES_FILE, "r", encoding="utf-8") as f:
+                for ln in f:
+                    np = _normalize_proxy(ln)
+                    if np:
+                        out.append(np)
+        except Exception:
+            pass
+    return out
+
+
+def _get_next_proxy() -> Optional[str]:
+    global _PROXY_IDX
+    plist = _load_proxy_list()
+    if not plist:
+        return None
+    with _PROXY_LOCK:
+        p = plist[_PROXY_IDX % len(plist)]
+        _PROXY_IDX += 1
+    return p
+
+
+def _make_httpx_client(proxy_url: Optional[str] = None) -> httpx.Client:
+    try:
+        if proxy_url:
+            try:
+                return httpx.Client(verify=False, follow_redirects=True, proxy=proxy_url)
+            except TypeError:
+                return httpx.Client(verify=False, follow_redirects=True, proxies=proxy_url)
         if not _IS_TERMUX:
             tr = httpx.HTTPTransport(verify=False, local_address="0.0.0.0", retries=1)
             return httpx.Client(verify=False, follow_redirects=True, transport=tr)
@@ -154,11 +229,6 @@ DEVICES = [
     ("samsung SM-E135F", "Android OS 14 / API-34 (UP1A.231005.007/E135FXXSEEZE2)", "Mali-G52", "OpenGL ES 3.2 v1.r38p1-01bet0-mbs2v41_0.6d20ec041e51b2f2d25dfc265586ebe8"),
 ]
 
-USER_AGENTS = [
-    "GarenaMSDK/4.0.44(samsung SM-E135F;Android 14;bn;BD;app 1.135.3 2019121489;)",
-    "GarenaMSDK/4.0.44(Samsung SM-E135F;Android 14;en;BD;app 1.135.3 2019121489;)",
-]
-
 
 def _msdk_ua_for_region(region: str) -> str:
     reg = canonical_region(region)
@@ -201,7 +271,7 @@ _HTTP_REL_OVERRIDE: Dict[str, str] = {}
 
 _REG_LOCK = threading.Lock()
 _LAST_REG_AT = 0.0
-_REG_MIN_GAP = 1.6
+_REG_MIN_GAP = 3.2
 _REG_COOLDOWN_UNTIL = 0.0
 
 
@@ -343,8 +413,8 @@ def _save_device_entry(uid_key: str, device_id: str, client_ip: str, dev_tuple: 
             pass
 
 
-def generate_random_name(prefix: str = "ᴩᴀɴᴇʟ ᴠᴀɪ") -> str:
-    clean_pfx = (prefix or "ᴩᴀɴᴇʟ ᴠᴀɪ").strip().rstrip("_")
+def generate_random_name(prefix: str = "PANEL_VAI") -> str:
+    clean_pfx = (prefix or "PANEL_VAI").strip().rstrip("_")
     chars = string.ascii_uppercase + string.digits
     suffix = "".join(random.choices(chars, k=5))
     return f"{clean_pfx}_{suffix}"
@@ -518,9 +588,18 @@ def build_login_and_data_payloads(
 
 
 class GarenaClient:
-    def __init__(self, session: Optional[requests.Session] = None):
+    def __init__(self, session: Optional[requests.Session] = None, proxy_url: Optional[str] = None):
         self.session = session or requests.Session()
+        self.proxy_url = proxy_url or _get_next_proxy()
         self.last_error = ""
+
+    def _req_proxies(self) -> Optional[Dict[str, str]]:
+        if not self.proxy_url:
+            return None
+        return {"http": self.proxy_url, "https": self.proxy_url}
+
+    def _hx(self) -> httpx.Client:
+        return _make_httpx_client(self.proxy_url)
 
     @staticmethod
     def _unity_headers(host_hdr: str, rver: str, auth_token: str = "") -> Dict[str, str]:
@@ -539,7 +618,7 @@ class GarenaClient:
             hdrs["Authorization"] = f"Bearer {auth_token}"
         return hdrs
 
-    def register_account(self, password: str, gop_url: str, app_version: str, retries: int = 3, status_cb=None, region: str = "BD") -> Optional[int]:
+    def register_account(self, password: str, gop_url: str, app_version: str, retries: int = 2, status_cb=None, region: str = "BD") -> Optional[int]:
         global _LAST_REG_AT, _REG_COOLDOWN_UNTIL
         url = Config.URL_GUEST_REGISTER
         body = {
@@ -552,15 +631,17 @@ class GarenaClient:
         sig = hmac.new(Config.API_SECRET_KEY.encode(), data_str.encode(), hashlib.sha256).hexdigest()
 
         for att in range(retries):
-            with _REG_LOCK:
-                now = time.time()
-                wait_until = max(_LAST_REG_AT + _REG_MIN_GAP + random.uniform(0.1, 0.5), _REG_COOLDOWN_UNTIL)
-                if wait_until > now:
-                    gap = wait_until - now
-                    if gap > 2.0 and status_cb:
-                        status_cb(f"[RATE LIMIT] Waiting {gap:.1f}s before next guest registration...")
-                    time.sleep(gap)
-                _LAST_REG_AT = time.time()
+            px_dict = self._req_proxies()
+            if not px_dict:
+                with _REG_LOCK:
+                    now = time.time()
+                    wait_until = max(_LAST_REG_AT + _REG_MIN_GAP + random.uniform(0.3, 0.9), _REG_COOLDOWN_UNTIL)
+                    if wait_until > now:
+                        gap = wait_until - now
+                        if gap > 2.0 and status_cb:
+                            status_cb(f"[RATE LIMIT] Waiting {gap:.1f}s before next guest registration...")
+                        time.sleep(gap)
+                    _LAST_REG_AT = time.time()
 
             headers = {
                 "Host": "100067.connect.garena.com",
@@ -572,7 +653,7 @@ class GarenaClient:
                 "Authorization": f"Signature {sig}",
             }
             try:
-                resp = self.session.post(url, headers=headers, data=data_str, verify=False, timeout=10)
+                resp = self.session.post(url, headers=headers, data=data_str, verify=False, timeout=10, proxies=px_dict)
                 if resp.status_code == 200:
                     rj = resp.json()
                     uid = rj.get("data", {}).get("uid") or rj.get("uid")
@@ -581,23 +662,29 @@ class GarenaClient:
                         return int(uid)
                     self.last_error = f"guest:register missing uid: {rj}"
                 elif resp.status_code == 429 or "too_many_requests" in resp.text:
+                    if px_dict:
+                        self.proxy_url = _get_next_proxy()
+                        continue
                     ra = resp.headers.get("Retry-After")
                     try:
-                        wait_s = max(6.0, min(60.0, float(ra))) if ra else min(22.0, 6.0 * (att + 1))
+                        wait_s = max(10.0, min(60.0, float(ra))) if ra else min(45.0, 14.0 * (att + 1))
                     except Exception:
-                        wait_s = 8.0 * (att + 1)
+                        wait_s = 15.0 * (att + 1)
                     with _REG_LOCK:
                         _REG_COOLDOWN_UNTIL = max(_REG_COOLDOWN_UNTIL, time.time() + wait_s)
                     self.last_error = f"429 error_too_many_requests (cooldown {wait_s:.0f}s)"
                     if status_cb:
-                        status_cb(f"[429 RATE LIMIT] Garena temporary limit, backing off {wait_s:.0f}s...")
-                    time.sleep(wait_s)
+                        status_cb(f"[429 RATE LIMIT] Garena IP rate limit — cooling down {wait_s:.0f}s (add proxies.txt for unlimited speed)...")
+                    if att + 1 < retries:
+                        time.sleep(wait_s)
                     continue
                 else:
                     self.last_error = f"guest:register HTTP {resp.status_code}: {resp.text[:120]}"
             except Exception as e:
                 self.last_error = f"guest:register err: {e}"
-            time.sleep(0.5 * (att + 1))
+                if px_dict:
+                    self.proxy_url = _get_next_proxy()
+            time.sleep(0.8 * (att + 1))
         return None
 
     def grant_token(self, uid: int, password: str, gop_url: str, app_version: str, retries: int = 3, region: str = "BD") -> Optional[Dict[str, Any]]:
@@ -611,6 +698,7 @@ class GarenaClient:
             "response_type": "token",
         }
         for att in range(retries):
+            px_dict = self._req_proxies()
             headers = {
                 "Host": "100067.connect.garena.com",
                 "Accept": "application/json",
@@ -620,7 +708,7 @@ class GarenaClient:
                 "User-Agent": _msdk_ua_for_region(region),
             }
             try:
-                resp = self.session.post(url, headers=headers, json=body, verify=False, timeout=10)
+                resp = self.session.post(url, headers=headers, json=body, verify=False, timeout=10, proxies=px_dict)
                 if resp.status_code == 200:
                     rj = resp.json()
                     data = rj.get("data", {})
@@ -628,21 +716,45 @@ class GarenaClient:
                         return data
                     self.last_error = f"token:grant bad body: {rj}"
                 elif resp.status_code == 429:
-                    time.sleep(3.0 * (att + 1))
+                    if px_dict:
+                        self.proxy_url = _get_next_proxy()
+                        continue
+                    v1_hdrs = {
+                        "Host": "100067.connect.garena.com",
+                        "User-Agent": "Dalvik/2.1.0 (Linux; U; Android 12; SM-G998B Build/SP1A.210812.016)",
+                        "Content-Type": "application/x-www-form-urlencoded",
+                        "Accept-Encoding": "gzip, deflate, br",
+                    }
+                    v1_data = {
+                        "uid": str(uid),
+                        "password": password,
+                        "response_type": "token",
+                        "client_type": "2",
+                        "client_secret": Config.CLIENT_SECRET,
+                        "client_id": str(Config.APP_ID),
+                    }
+                    r1 = self.session.post(Config.URL_TOKEN_GRANT_V1, headers=v1_hdrs, data=v1_data, verify=False, timeout=10, proxies=px_dict)
+                    if r1.status_code == 200:
+                        j1 = r1.json()
+                        if "open_id" in j1 and "access_token" in j1:
+                            return j1
+                    time.sleep(4.0 * (att + 1))
                     continue
                 else:
                     self.last_error = f"token:grant HTTP {resp.status_code}: {resp.text[:120]}"
             except Exception as e:
                 self.last_error = f"token:grant err: {e}"
-            time.sleep(0.3 * (att + 1))
+                if px_dict:
+                    self.proxy_url = _get_next_proxy()
+            time.sleep(0.4 * (att + 1))
         return None
 
-    def major_register(self, release_v: str, access_token: str, open_id: str, name: str, game_version: str, login_url: str, lang: str = "en", prefix: str = "ᴩᴀɴᴇʟ ᴠᴀɪ") -> Optional[str]:
+    def major_register(self, release_v: str, access_token: str, open_id: str, name: str, game_version: str, login_url: str, lang: str = "en", prefix: str = "PANEL_VAI") -> Optional[str]:
         base = login_url.rstrip("/")
         url = f"{base}/MajorRegister"
         host_hdr = base.replace("https://", "").replace("http://", "").split("/")[0] or "loginbp.ppmainecoonghj.com"
         field14 = bytes(ord(c) ^ KEYSTREAM[i % 32] for i, c in enumerate(open_id))
-        tag = (prefix or "ᴩᴀɴᴇʟ ᴠᴀɪ").strip().rstrip("_")
+        tag = (prefix or "PANEL_VAI").strip().rstrip("_")
         candidates = [
             name,
             f"{tag}{''.join(random.choices(string.ascii_uppercase + string.digits, k=5))}",
@@ -673,7 +785,7 @@ class GarenaClient:
                 hdrs = self._unity_headers(host_hdr, rver)
                 for _ in range(2):
                     try:
-                        with _make_httpx_client() as hx:
+                        with self._hx() as hx:
                             resp = hx.post(url, headers=hdrs, content=payload, timeout=10.0)
                         if resp.status_code == 200:
                             _HTTP_REL_OVERRIDE[host_hdr] = rver
@@ -687,6 +799,8 @@ class GarenaClient:
                             break
                     except Exception as e:
                         self.last_error = f"MajorRegister err: {e}"
+                        if self.proxy_url:
+                            self.proxy_url = _get_next_proxy()
                     time.sleep(0.2)
                 if dirty_name:
                     break
@@ -700,7 +814,7 @@ class GarenaClient:
             for rver in _rel_candidates(release_version, host_hdr):
                 hdrs = self._unity_headers(host_hdr, rver)
                 try:
-                    with _make_httpx_client() as hx:
+                    with self._hx() as hx:
                         resp = hx.post(url, headers=hdrs, content=payload, timeout=8.0)
                     if resp.status_code in (401, 500):
                         self.last_error = f"MajorLogin HTTP {resp.status_code}: {resp.text[:100]}"
@@ -736,6 +850,8 @@ class GarenaClient:
                         best["__OFFSET__"] = best_off
                         return best
                 except Exception:
+                    if self.proxy_url:
+                        self.proxy_url = _get_next_proxy()
                     time.sleep(0.05)
         return None
 
@@ -750,7 +866,7 @@ class GarenaClient:
         for rver in _rel_candidates(release_version, host_hdr):
             hdrs = self._unity_headers(host_hdr, rver, jwt_token)
             try:
-                with _make_httpx_client() as hx:
+                with self._hx() as hx:
                     r = hx.post(url, headers=hdrs, content=payload, timeout=6.0)
                 if r.status_code == 200:
                     _HTTP_REL_OVERRIDE[host_hdr] = rver
@@ -772,7 +888,7 @@ class GarenaClient:
         for rver in _rel_candidates(release_version, host_hdr):
             hdrs = self._unity_headers(host_hdr, rver, auth_token)
             try:
-                with _make_httpx_client() as hx:
+                with self._hx() as hx:
                     r = hx.post(url, headers=hdrs, content=payload, timeout=6.0)
                 if r.status_code == 200:
                     _HTTP_REL_OVERRIDE[host_hdr] = rver
@@ -790,7 +906,7 @@ class GarenaClient:
         for rver in _rel_candidates(release_version, host_hdr):
             hdrs = self._unity_headers(host_hdr, rver, jwt_token)
             try:
-                with _make_httpx_client() as hx:
+                with self._hx() as hx:
                     resp = hx.post(url, headers=hdrs, content=payload, timeout=10.0)
                 if resp.status_code in (401, 500):
                     continue
@@ -839,7 +955,7 @@ class AccountGenerator:
     def create_one(
         cls,
         region: str = "BD",
-        prefix: str = "ᴩᴀɴᴇʟ ᴠᴀɪ",
+        prefix: str = "PANEL_VAI",
         session: Optional[requests.Session] = None,
         custom_password: Optional[str] = None,
         output_filename: Optional[str] = None,
@@ -1114,7 +1230,7 @@ class AccountGenerator:
         cls,
         count: int = 4,
         region: str = "BD",
-        prefix: str = "ᴩᴀɴᴇʟ ᴠᴀɪ",
+        prefix: str = "PANEL_VAI",
         active_mode: bool = True,
         callback=None,
     ) -> List[Dict[str, Any]]:
@@ -1126,8 +1242,9 @@ class AccountGenerator:
                 with cb_lock:
                     callback(msg)
 
+        plist = _load_proxy_list()
         mode_label = "Active" if active_mode else "Non-Active"
-        _emit(f"[Dev Abir] Initializing {mode_label} Guest Generation ({count} accounts, Region: {region})...")
+        _emit(f"[Dev Abir] Initializing {mode_label} Guest Generation ({count} accounts, Region: {region}, Proxies: {len(plist)})...")
 
         def _worker(idx: int) -> Optional[Dict[str, Any]]:
             _emit(f"[Account {idx}/{count}] Generating guest credentials ({prefix}_)...")
@@ -1142,7 +1259,7 @@ class AccountGenerator:
                 return retry_acc
             return None
 
-        max_workers = min(max(1, count), 4)
+        max_workers = min(max(1, count), 4 if plist else 2)
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             futures = [pool.submit(_worker, idx) for idx in range(1, count + 1)]
             for fut in as_completed(futures):
@@ -1153,16 +1270,42 @@ class AccountGenerator:
                 except Exception:
                     pass
 
-        _emit(f"Generated {len(results)}/{count} ABIR accounts successfully.")
+        _emit(f"Generated {len(results)}/{count} PANEL_VAI accounts successfully.")
         return results
 
 
 if __name__ == "__main__":
     print("=" * 64)
-    print("  OB56 ABIR GLORY BOT — GUEST ACCOUNT GENERATOR (Dev Abir)")
+    print("  OB56 PANEL_VAI GLORY BOT — GUEST ACCOUNT GENERATOR (Dev Abir)")
     print("  [WARNING] Unauthorized stealing/rebranding is prohibited!")
     print("=" * 64)
-    res = AccountGenerator.generate_batch(count=4, region="BD", prefix="ᴩᴀɴᴇʟ ᴠᴀɪ", callback=lambda m: print(f"[*] {m}"))
-    print(f"\nCompleted! Generated {len(res)} accounts.")
-    for r in res:
-        print(f"UID: {r['uid']} | Password: {r['password']} | Name: {r['name']}")
+    plist = _load_proxy_list()
+    print(f"[*] Loaded {len(plist)} proxy/proxies from proxies.txt")
+    reg = input("Region (default BD): ").strip().upper() or "BD"
+    pfx = input("Name Prefix (default PANEL_VAI): ").strip() or "PANEL_VAI"
+    cnt_raw = input("How many accounts? (0 = Unlimited until Ctrl+C, default 4): ").strip()
+    cnt = int(cnt_raw) if cnt_raw.isdigit() else 4
+
+    total_made = 0
+    try:
+        if cnt == 0:
+            batch_no = 1
+            while True:
+                print(f"\n--- Unlimited Batch #{batch_no} ---")
+                res = AccountGenerator.generate_batch(count=4, region=reg, prefix=pfx, callback=lambda m: print(f"[*] {m}"))
+                total_made += len(res)
+                print(f"[TOTAL CREATED]: {total_made} (saved to accounts.json)")
+                batch_no += 1
+                time.sleep(2.0 if plist else 8.0)
+        else:
+            remaining = cnt
+            while remaining > 0:
+                chunk = min(4, remaining)
+                res = AccountGenerator.generate_batch(count=chunk, region=reg, prefix=pfx, callback=lambda m: print(f"[*] {m}"))
+                total_made += len(res)
+                remaining -= chunk
+                if remaining > 0:
+                    time.sleep(1.5 if plist else 6.0)
+            print(f"\nCompleted! Generated {total_made}/{cnt} accounts (saved to accounts.json).")
+    except KeyboardInterrupt:
+        print(f"\nStopped by user! Total generated: {total_made} (saved to accounts.json).")
